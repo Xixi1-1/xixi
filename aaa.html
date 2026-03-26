@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>猛男火力：极限60关</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #111;
+            color: #fff;
+            font-family: 'Microsoft YaHei', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #gameContainer {
+            position: relative;
+            box-shadow: 0 0 30px rgba(255, 69, 0, 0.4);
+            border: 4px solid #8B4513;
+            border-radius: 5px;
+        }
+        canvas {
+            display: block;
+            background: linear-gradient(to bottom, #1a1a24, #2d2b2a, #3a2e28);
+        }
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            right: 10px;
+            display: flex;
+            justify-content: space-between;
+            pointer-events: none;
+            text-shadow: 2px 2px 2px #000;
+        }
+        .ui-box {
+            background: rgba(0,0,0,0.7);
+            padding: 10px;
+            border-radius: 5px;
+            border: 1px solid #ff4500;
+        }
+        #gameOver {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            background: rgba(0,0,0,0.9);
+            padding: 40px;
+            border: 2px solid #ff4500;
+            border-radius: 10px;
+            display: none;
+        }
+        button {
+            margin-top: 20px;
+            padding: 10px 20px;
+            font-size: 18px;
+            background: #ff4500;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+            color: #fff;
+            text-transform: uppercase;
+        }
+        button:hover { background: #ff6347; }
+        #controlsHelp {
+            margin-top: 15px;
+            color: #ccc;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <div id="ui">
+        <div class="ui-box">
+            <div id="hpText" style="color: #ff4d4d; font-weight: bold;">生命值: 100/100</div>
+            <div id="levelText" style="color: #4da6ff;">猛男等级: 1</div>
+            <div id="xpText" style="color: #ffff4d;">经验值: 0/100</div>
+            <div id="dmgText" style="color: #fff;">火力值: 20</div>
+        </div>
+        <div class="ui-box" style="text-align: right;">
+            <div id="stageText" style="color: #ff8c00; font-size: 20px; font-weight: bold;">关卡: 1 / 60</div>
+            <div id="progressText" style="color: #aaa;">击杀进度: 0/10</div>
+        </div>
+    </div>
+    <canvas id="gameCanvas" width="900" height="600"></canvas>
+    
+    <div id="gameOver">
+        <h1 id="gameOverTitle" style="color: #ff4d4d;">战死沙场</h1>
+        <p id="gameOverMsg">硬汉倒在了冲锋的路上...</p>
+        <button onclick="location.reload()">重新部署 (RESTART)</button>
+    </div>
+</div>
+
+<div id="controlsHelp">
+    战术指令：[A]/[D] 或 [←]/[→] 移动 | [W] 或[↑] 跳跃 (可跳上台阶) | [空格] 或 [J] 开火
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// 游戏状态
+let gameActive = true;
+let stage = 1;
+const maxStage = 60;
+let enemiesDefeatedInStage = 0;
+let enemiesToAdvance = 10; 
+let gravity = 0.6;
+let keys = {};
+
+// 按键监听
+window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+// 重新设计的台阶数据 (间隔120px左右，配合猛男的跳跃力，轻松跳跃)
+const platforms =[
+    {x: 100, y: 470, w: 200, h: 15},
+    {x: 600, y: 470, w: 200, h: 15},
+    {x: 350, y: 350, w: 200, h: 15},
+    {x: 100, y: 230, w: 150, h: 15},
+    {x: 650, y: 230, w: 150, h: 15},
+    {x: 375, y: 120, w: 150, h: 15}
+];
+
+// 猛男玩家类
+class Player {
+    constructor() {
+        this.w = 40; // 身体更宽
+        this.h = 50; // 更高大
+        this.x = canvas.width / 2 - this.w / 2;
+        this.y = 500;
+        this.dx = 0;
+        this.dy = 0;
+        this.speed = 4.5;
+        this.jumpPower = -14.5; // 强大的跳跃力，轻松跃上台阶
+        this.onGround = false;
+        
+        // 角色属性
+        this.maxHp = 100;
+        this.hp = 100;
+        this.level = 1;
+        this.xp = 0;
+        this.xpToLevel = 100;
+        this.damage = 25;
+        
+        this.facingRight = true;
+        this.shootCooldown = 0;
+        this.isInvincible = 0;
+    }
+
+    update() {
+        // 左右移动
+        if (keys['KeyA'] || keys['ArrowLeft']) { this.dx = -this.speed; this.facingRight = false; }
+        else if (keys['KeyD'] || keys['ArrowRight']) { this.dx = this.speed; this.facingRight = true; }
+        else { this.dx = 0; }
+
+        // 跳跃
+        if ((keys['KeyW'] || keys['ArrowUp']) && this.onGround) {
+            this.dy = this.jumpPower;
+            this.onGround = false;
+            // 跳跃特效
+            createParticles(this.x + this.w/2, this.y + this.h, '#ccc', 5);
+        }
+
+        // 射击 (加特林倾泻)
+        if (this.shootCooldown > 0) this.shootCooldown--;
+        if ((keys['Space'] || keys['KeyJ']) && this.shootCooldown === 0) {
+            // 开火位置稍微偏下，对准机枪枪口
+            bullets.push(new Bullet(
+                this.facingRight ? this.x + this.w + 10 : this.x - 10,
+                this.y + 22, 
+                this.facingRight ? 16 : -16, // 子弹速度极快
+                this.damage
+            ));
+            this.shootCooldown = 8; // 射速极快
+            // 后坐力特效
+            this.x += this.facingRight ? -1.5 : 1.5; 
+            // 枪口火焰
+            createParticles(this.facingRight ? this.x + this.w + 20 : this.x - 20, this.y + 22, '#ff4500', 3);
+        }
+
+        // 应用重力
+        let prevY = this.y;
+        this.dy += gravity;
+        
+        let nextX = this.x + this.dx;
+        let nextY = this.y + this.dy;
+
+        // 左右边界限制
+        if (nextX < 0) nextX = 0;
+        if (nextX + this.w > canvas.width) nextX = canvas.width - this.w;
+
+        // 从上往下落时的单向台阶碰撞判定
+        this.onGround = false;
+        for (let p of platforms) {
+            // 只有当人物处于下落状态，且上一帧人物的脚在台阶之上时，才发生碰撞（穿透跳跃机制）
+            if (this.dy > 0 && 
+                prevY + this.h <= p.y + 1 && 
+                nextY + this.h >= p.y && 
+                nextX + this.w > p.x && 
+                nextX < p.x + p.w) {
+                nextY = p.y - this.h;
+                this.dy = 0;
+                this.onGround = true;
+            }
+        }
+
+        // 地面碰撞 (地面高度固定在 canvas.height - 20)
+        let groundY = canvas.height - 20;
+        if (nextY + this.h >= groundY) {
+            nextY = groundY - this.h;
+            this.dy = 0;
+            this.onGround = true;
+        }
+
+        this.x = nextX;
+        this.y = nextY;
+
+        if (this.isInvincible > 0) this.isInvincible--;
+    }
+
+    draw() {
+        if (this.isInvincible > 0 && Math.floor(Date.now() / 100) % 2 === 0) return;
+
+        ctx.save();
+        ctx.translate(this.facingRight ? this.x : this.x + this.w, this.y);
+        if (!this.facingRight) ctx.scale(-1, 1); 
+
+        // 绘制壮汉
+        // 躯干 (宽大魁梧)
+        ctx.fillStyle = '#8B4513'; // 古铜色皮肤/战术背心
+        ctx.fillRect(8, 15, 24, 20); 
+
+        // 裤子
+        ctx.fillStyle = '#2F4F4F'; // 深绿迷彩裤
+        ctx.fillRect(8, 35, 10, 15); // 左腿
+        ctx.fillRect(22, 35, 10, 15); // 右腿
+
+        // 头
+        ctx.fillStyle = '#D2B48C'; // 脸部皮肤
+        ctx.fillRect(12, 0, 16, 15);
+        // 红色战斗头巾
+        ctx.fillStyle = '#FF0000';
+        ctx.fillRect(10, 2, 20, 5);
+        // 墨镜
+        ctx.fillStyle = '#000';
+        ctx.fillRect(14, 8, 12, 4);
+
+        // 肌肉手臂
+        ctx.fillStyle = '#D2B48C';
+        ctx.beginPath();
+        ctx.arc(8, 20, 6, 0, Math.PI*2); // 后臂
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(28, 22, 7, 0, Math.PI*2); // 前臂
+        ctx.fill();
+
+        // 武器 (重机枪 / 加特林)
+        ctx.fillStyle = '#333';
+        ctx.fillRect(15, 18, 35, 10); // 枪身
+        ctx.fillStyle = '#666';
+        ctx.fillRect(50, 20, 15, 6); // 枪管
+        ctx.fillStyle = '#B22222';
+        ctx.fillRect(25, 28, 8, 6); // 弹匣
+
+        ctx.restore();
+    }
+
+    gainXp(amount) {
+        this.xp += amount;
+        if (this.xp >= this.xpToLevel) {
+            this.levelUp();
+        }
+        updateUI();
+    }
+
+    levelUp() {
+        this.level++;
+        this.xp -= this.xpToLevel;
+        this.xpToLevel = Math.floor(this.xpToLevel * 1.5);
+        this.maxHp += 20;
+        this.hp = this.maxHp; // 升级回血
+        this.damage += 8; // 猛男火力提升更多
+        createParticles(this.x + this.w/2, this.y, '#ff4500', 40); 
+    }
+
+    takeDamage(dmg) {
+        if (this.isInvincible > 0) return;
+        this.hp -= dmg;
+        this.isInvincible = 50; // 无敌帧
+        if (this.hp <= 0) {
+            this.hp = 0;
+            gameOver(false);
+        }
+        updateUI();
+    }
+}
+
+// 子弹类
+class Bullet {
+    constructor(x, y, dx, dmg) {
+        this.x = x;
+        this.y = y;
+        this.dx = dx;
+        this.damage = dmg;
+        this.width = 16;
+        this.height = 6;
+        this.active = true;
+    }
+    update() {
+        this.x += this.dx;
+        if (this.x < 0 || this.x > canvas.width) this.active = false;
+    }
+    draw() {
+        ctx.fillStyle = '#FFD700'; // 金色子弹
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = '#FF8C00';
+        ctx.fillRect(this.x, this.y, this.width, this.height);
+        ctx.shadowBlur = 0; 
+    }
+}
+
+// 飘动怪物类
+class Enemy {
+    constructor(stageNum) {
+        this.w = 35;
+        this.h = 35;
+        
+        // 生成高度层级：地面 或 随机某一个台阶高度
+        const groundY = canvas.height - 20;
+        const validYLevels = platforms.map(p => p.y).concat([groundY]);
+        const layerY = validYLevels[Math.floor(Math.random() * validYLevels.length)];
+        
+        // 悬浮在该层级的略偏上位置
+        this.y = layerY - this.h - Math.random()*10; 
+        
+        // 从左侧或右侧屏幕边缘进入
+        let isLeft = Math.random() < 0.5;
+        this.x = isLeft ? -this.w : canvas.width;
+        
+        // 怪物血量与伤害成长
+        this.maxHp = 50 + (stageNum * 18) * Math.pow(1.03, stageNum);
+        this.hp = this.maxHp;
+        this.baseSpeed = 1.5 + (stageNum * 0.06);
+        this.dx = isLeft ? this.baseSpeed : -this.baseSpeed;
+        this.damage = 15 + Math.floor(stageNum * 2);
+        
+        this.active = true;
+        this.hoverOffset = Math.random() * Math.PI * 2; // 悬浮动画偏移量
+        
+        // 变异颜色 
+        let r = Math.min(255, 100 + stageNum * 3);
+        let g = Math.max(0, 150 - stageNum * 2);
+        let b = 50 + (stageNum % 5) * 40;
+        this.color = `rgb(${r},${g},${b})`;
+    }
+    
+    update() {
+        // 同一层左右来回飘动，不主动追踪玩家
+        this.x += this.dx;
+        
+        // 碰到屏幕边缘反弹
+        if (this.x <= 0) {
+            this.x = 0;
+            this.dx = Math.abs(this.dx);
+        } else if (this.x + this.w >= canvas.width) {
+            this.x = canvas.width - this.w;
+            this.dx = -Math.abs(this.dx);
+        }
+
+        // 与玩家碰撞伤害
+        if (rectIntersect(this, player)) {
+            player.takeDamage(this.damage);
+        }
+    }
+    
+    draw() {
+        // 上下轻微浮动效果
+        let floatY = this.y + Math.sin(frames * 0.05 + this.hoverOffset) * 5;
+
+        ctx.fillStyle = this.color;
+        
+        // 绘制飘动的生化异形怪/机械眼
+        ctx.beginPath();
+        ctx.arc(this.x + this.w/2, floatY + this.h/2 - 5, this.w/2, 0, Math.PI*2);
+        ctx.fill();
+
+        // 触手/喷射口
+        ctx.beginPath();
+        ctx.moveTo(this.x + 5, floatY + this.h/2);
+        ctx.lineTo(this.x, floatY + this.h + 5);
+        ctx.lineTo(this.x + 10, floatY + this.h - 2);
+        ctx.moveTo(this.x + this.w - 5, floatY + this.h/2);
+        ctx.lineTo(this.x + this.w, floatY + this.h + 5);
+        ctx.lineTo(this.x + this.w - 10, floatY + this.h - 2);
+        ctx.moveTo(this.x + this.w/2, floatY + this.h/2);
+        ctx.lineTo(this.x + this.w/2, floatY + this.h + 8);
+        ctx.stroke();
+
+        // 凶狠的单眼
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(this.x + this.w/2, floatY + this.h/2 - 5, 8, 0, Math.PI*2);
+        ctx.fill();
+        ctx.fillStyle = '#ff0000';
+        ctx.beginPath();
+        ctx.arc(this.x + this.w/2, floatY + this.h/2 - 5, 4, 0, Math.PI*2);
+        ctx.fill();
+
+        // 血条
+        ctx.fillStyle = '#555';
+        ctx.fillRect(this.x, floatY - 12, this.w, 4);
+        ctx.fillStyle = '#0f0';
+        ctx.fillRect(this.x, floatY - 12, this.w * (this.hp/this.maxHp), 4);
+    }
+    
+    takeDamage(dmg) {
+        this.hp -= dmg;
+        if (this.hp <= 0) {
+            this.active = false;
+            createParticles(this.x + this.w/2, this.y + this.h/2, this.color, 20);
+            player.gainXp(25 + stage * 3);
+            enemiesDefeatedInStage++;
+            checkStageProgress();
+        }
+    }
+}
+
+// 粒子特效类
+class Particle {
+    constructor(x, y, color, sizeMultiplier = 1) {
+        this.x = x;
+        this.y = y;
+        this.dx = (Math.random() - 0.5) * 10;
+        this.dy = (Math.random() - 0.5) * 10;
+        this.life = 25;
+        this.color = color;
+        this.size = (Math.random() * 4 + 2) * sizeMultiplier;
+    }
+    update() {
+        this.x += this.dx;
+        this.y += this.dy;
+        this.life--;
+    }
+    draw() {
+        ctx.fillStyle = this.color;
+        ctx.globalAlpha = this.life / 25;
+        ctx.beginPath();
+        ctx.fillRect(this.x, this.y, this.size, this.size); // 方块粒子更硬核
+        ctx.globalAlpha = 1.0;
+    }
+}
+
+// 全局变量
+let player = new Player();
+let bullets =[];
+let enemies = [];
+let particles =[];
+let frames = 0;
+
+// 矩形碰撞检测
+function rectIntersect(r1, r2) {
+    return !(r2.x > r1.x + r1.w || 
+             r2.x + r2.w < r1.x || 
+             r2.y > r1.y + r1.h ||
+             r2.y + r2.h < r1.y);
+}
+
+// 创建特效
+function createParticles(x, y, color, count, sizeMultiplier = 1) {
+    for (let i = 0; i < count; i++) {
+        particles.push(new Particle(x, y, color, sizeMultiplier));
+    }
+}
+
+// UI更新
+function updateUI() {
+    document.getElementById('hpText').innerText = `生命值: ${player.hp}/${player.maxHp}`;
+    document.getElementById('levelText').innerText = `猛男等级: ${player.level}`;
+    document.getElementById('xpText').innerText = `经验值: ${player.xp}/${player.xpToLevel}`;
+    document.getElementById('dmgText').innerText = `火力值: ${player.damage}`;
+    document.getElementById('stageText').innerText = `关卡: ${stage} / ${maxStage}`;
+    document.getElementById('progressText').innerText = `击杀进度: ${enemiesDefeatedInStage}/${enemiesToAdvance}`;
+}
+
+// 关卡进度检测
+function checkStageProgress() {
+    if (enemiesDefeatedInStage >= enemiesToAdvance) {
+        if (stage >= maxStage) {
+            gameOver(true);
+        } else {
+            stage++;
+            enemiesDefeatedInStage = 0;
+            enemiesToAdvance = 10 + Math.floor(stage * 2); 
+            // 关卡过关奖励
+            player.hp = Math.min(player.maxHp, player.hp + 40);
+            createParticles(player.x + player.w/2, player.y, '#00ff00', 50, 1.5);
+        }
+    }
+    updateUI();
+}
+
+// 游戏结束
+function gameOver(isWin) {
+    gameActive = false;
+    const overDiv = document.getElementById('gameOver');
+    const title = document.getElementById('gameOverTitle');
+    const msg = document.getElementById('gameOverMsg');
+    
+    overDiv.style.display = 'block';
+    if (isWin) {
+        title.innerText = "🏆 传奇兵王 🏆";
+        title.style.color = "#FFD700";
+        msg.innerText = `太强了！猛男无情扫平了${maxStage}关的所有异形！最终等级: Lv.${player.level}`;
+    } else {
+        title.innerText = "💀 战死沙场 💀";
+        title.style.color = "#ff4d4d";
+        msg.innerText = `你在 第 ${stage} 关 被异形吞噬。重新部署吧！`;
+    }
+}
+
+// 画背景
+function drawBackground() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // 远景残破建筑
+    ctx.fillStyle = '#222';
+    ctx.fillRect(50, 250, 120, 350);
+    ctx.fillRect(250, 150, 150, 450);
+    ctx.fillRect(550, 200, 180, 400);
+
+    // 绘制跳跃金属台阶
+    ctx.fillStyle = '#444';
+    ctx.strokeStyle = '#888';
+    ctx.lineWidth = 3;
+    for (let p of platforms) {
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.strokeRect(p.x, p.y, p.w, p.h);
+        // 台阶上的金属纹理
+        ctx.fillStyle = '#333';
+        for(let i=10; i<p.w; i+=20) {
+            ctx.fillRect(p.x + i, p.y, 5, p.h);
+        }
+        ctx.fillStyle = '#444';
+    }
+
+    // 绘制坚固的地面
+    const groundY = canvas.height - 20;
+    ctx.fillStyle = '#3a2e28';
+    ctx.fillRect(0, groundY, canvas.width, 20);
+    ctx.strokeStyle = '#ff4500';
+    ctx.beginPath();
+    ctx.moveTo(0, groundY);
+    ctx.lineTo(canvas.width, groundY);
+    ctx.stroke();
+}
+
+// 游戏主循环
+function gameLoop() {
+    if (!gameActive) return;
+    
+    drawBackground();
+    
+    // 生成怪物逻辑 
+    let spawnRate = Math.max(25, 120 - stage * 1.5); 
+    if (frames % Math.floor(spawnRate) === 0) {
+        if (enemies.length < 5 + Math.floor(stage / 3)) { 
+            enemies.push(new Enemy(stage));
+        }
+    }
+    
+    player.update();
+    player.draw();
+    
+    // 更新和绘制子弹
+    for (let i = bullets.length - 1; i >= 0; i--) {
+        let b = bullets[i];
+        b.update();
+        b.draw();
+        
+        // 子弹打怪碰撞判定
+        for (let j = enemies.length - 1; j >= 0; j--) {
+            let e = enemies[j];
+            if (b.x < e.x + e.w && b.x + b.width > e.x && b.y < e.y + e.h && b.y + b.height > e.y) {
+                e.takeDamage(b.damage);
+                b.active = false;
+                break;
+            }
+        }
+        if (!b.active) bullets.splice(i, 1);
+    }
+    
+    // 更新和绘制怪物
+    for (let i = enemies.length - 1; i >= 0; i--) {
+        let e = enemies[i];
+        e.update();
+        e.draw();
+        if (!e.active) enemies.splice(i, 1);
+    }
+
+    // 更新和绘制特效
+    for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i];
+        p.update();
+        p.draw();
+        if (p.life <= 0) particles.splice(i, 1);
+    }
+    
+    frames++;
+    requestAnimationFrame(gameLoop);
+}
+
+// 初始化并启动
+updateUI();
+gameLoop();
+
+</script>
+</body>
+</html>
